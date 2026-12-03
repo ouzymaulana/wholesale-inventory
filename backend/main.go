@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -55,6 +56,10 @@ func run(log *slog.Logger) error {
 		Mailer:       platform.Mailer{Addr: os.Getenv("MAIL_ADDR"), From: os.Getenv("MAIL_FROM")},
 		AppURL:       os.Getenv("APP_URL"),
 		SecureCookie: os.Getenv("COOKIE_SECURE") == "true",
+		// 10 login attempts per 15 minutes, and 5 emails per hour, per IP and per email address.
+		LoginLimiter:   platform.NewRateLimiter(10, 15*time.Minute),
+		EmailLimiter:   platform.NewRateLimiter(5, time.Hour),
+		TrustedProxies: strings.Split(os.Getenv("TRUSTED_PROXIES"), ","),
 	}
 	authHandler.Routes(mux)
 
@@ -62,7 +67,10 @@ func run(log *slog.Logger) error {
 		Addr: addr,
 		// Every request passes through: log → CSRF check → the matching route.
 		Handler:           platform.LogRequests(log, platform.RequireCSRFHeader(mux)),
-		ReadHeaderTimeout: 5 * time.Second, // drop clients that send headers too slowly
+		ReadHeaderTimeout: 5 * time.Second,   // drop clients that send headers too slowly
+		ReadTimeout:       15 * time.Second,  // whole request (headers + body); stops slow-body attacks
+		WriteTimeout:      30 * time.Second,  // time to write the response; keeps a stuck handler from holding the connection forever
+		IdleTimeout:       120 * time.Second, // close keep-alive connections that sit unused
 	}
 
 	serverErr := make(chan error, 1)

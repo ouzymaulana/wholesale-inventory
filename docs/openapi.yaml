@@ -89,6 +89,7 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
         "500": { $ref: "#/components/responses/ServerError" }
 
   /api/verify-email:
@@ -142,6 +143,7 @@ paths:
         "204": { description: Request accepted (an email may or may not have been sent). }
         "400": { $ref: "#/components/responses/BadFormat" }
         "403": { $ref: "#/components/responses/CSRFRejected" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
         "500": { $ref: "#/components/responses/ServerError" }
 
   /api/login:
@@ -193,6 +195,7 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
         "500": { $ref: "#/components/responses/ServerError" }
 
   /api/logout:
@@ -257,6 +260,7 @@ paths:
         "204": { description: Request accepted (an email may or may not have been sent). }
         "400": { $ref: "#/components/responses/BadFormat" }
         "403": { $ref: "#/components/responses/CSRFRejected" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
         "500": { $ref: "#/components/responses/ServerError" }
 
   /api/reset-password:
@@ -347,6 +351,18 @@ components:
           schema: { $ref: "#/components/schemas/Error" }
     CSRFRejected:
       description: "`permintaan ditolak`: the X-Requested-With header is missing."
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    TooManyRequests:
+      description: |
+        `terlalu banyak percobaan, coba lagi beberapa saat lagi`. Limits, counted per client IP
+        and per email address: login 10 attempts per 15 minutes; endpoints that send email
+        (register, resend verification, forgot password) 5 per hour.
+      headers:
+        Retry-After:
+          description: Seconds to wait before trying again.
+          schema: { type: integer }
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }

@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -23,6 +24,24 @@ type Handler struct {
 	Mailer       platform.Mailer
 	AppURL       string // frontend address, used to build email links
 	SecureCookie bool
+
+	// LoginLimiter caps login attempts; EmailLimiter caps endpoints that send email.
+	// Both count per client IP and per email address.
+	LoginLimiter   *platform.RateLimiter
+	EmailLimiter   *platform.RateLimiter
+	TrustedProxies []string // addresses allowed to set X-Forwarded-For (our Next.js server)
+}
+
+// limited records a hit for every key and answers 429 when any key is over
+// its limit. It returns true when the request must stop.
+func (h *Handler) limited(w http.ResponseWriter, l *platform.RateLimiter, keys ...string) bool {
+	for _, key := range keys {
+		if ok, retryAfter := l.Allow(key); !ok {
+			platform.TooManyRequests(w, retryAfter)
+			return true
+		}
+	}
+	return false
 }
 
 // Routes registers the auth endpoints on mux.
@@ -78,12 +97,22 @@ func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
 		platform.WriteError(w, http.StatusBadRequest, "nama pemilik dan nama toko wajib diisi")
 		return
 	}
+
+	if utf8.RuneCountInString(in.OwnerName) > 100 || utf8.RuneCountInString(in.StoreName) > 100 {
+		platform.WriteError(w, http.StatusBadRequest, "nama pemilik dan nama toko maksimal 100 karakter")
+		return
+	}
+
 	addr, err := mail.ParseAddress(in.Email)
 	if err != nil {
 		platform.WriteError(w, http.StatusBadRequest, "format email tidak valid")
 		return
 	}
 	email := strings.ToLower(addr.Address)
+	ip := platform.ClientIP(r, h.TrustedProxies)
+	if h.limited(w, h.EmailLimiter, "mail:ip:"+ip, "mail:email:"+email) {
+		return
+	}
 	if len(in.Password) < 8 || len(in.Password) > 72 {
 		platform.WriteError(w, http.StatusBadRequest, "password harus antara 8-72 karakter")
 		return
@@ -118,6 +147,10 @@ func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
 
 const verifyEmailTTL = 24 * time.Hour
 const resetPasswordTTL = 1 * time.Hour
+
+// dummyHash is compared against when the email is unknown, so a login for an
+// unknown email takes as long as one with a wrong password (no timing leak).
+var dummyHash, _ = bcrypt.GenerateFromPassword([]byte("timing-dummy-password"), bcrypt.DefaultCost)
 
 // sendVerificationEmail creates a one-time token and emails a link to the
 // frontend page that will send the token back to POST /api/verify-email.
@@ -172,9 +205,16 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	}
 	email := strings.ToLower(strings.TrimSpace(in.Email))
 
+	// Limit guesses before doing any expensive work (database, bcrypt).
+	ip := platform.ClientIP(r, h.TrustedProxies)
+	if h.limited(w, h.LoginLimiter, "login:ip:"+ip, "login:email:"+email) {
+		return
+	}
+
 	// 2. Find the user. Unknown email and inactive user get the same answer as a wrong password.
 	id, passwordHash, active, emailVerified, err := h.Repo.UserByEmail(r.Context(), email)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !active) {
+		bcrypt.CompareHashAndPassword(dummyHash, []byte(in.Password))
 		platform.WriteError(w, http.StatusUnauthorized, "email atau password salah")
 		return
 	}
@@ -218,6 +258,10 @@ func (h *Handler) ResendVerification(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	email := strings.ToLower(strings.TrimSpace(in.Email))
+	ip := platform.ClientIP(r, h.TrustedProxies)
+	if h.limited(w, h.EmailLimiter, "mail:ip:"+ip, "mail:email:"+email) {
+		return
+	}
 
 	// 2. Find the user.
 	id, name, active, emailVerified, err := h.Repo.UserForEmailLink(r.Context(), email)
@@ -264,6 +308,10 @@ func (h *Handler) ForgotPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	email := strings.ToLower(strings.TrimSpace(in.Email))
+	ip := platform.ClientIP(r, h.TrustedProxies)
+	if h.limited(w, h.EmailLimiter, "mail:ip:"+ip, "mail:email:"+email) {
+		return
+	}
 
 	// 2. Find the user.
 	id, name, active, emailVerified, err := h.Repo.UserForEmailLink(r.Context(), email)

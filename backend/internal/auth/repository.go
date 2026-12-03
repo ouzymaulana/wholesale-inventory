@@ -174,6 +174,19 @@ func (r *Repository) ResetPassword(ctx context.Context, tokenHash []byte, passwo
 			return err
 		}
 
+		// Invalidate every other reset link of this user, so an older email
+		// cannot be used to change the password again.
+		_, err = tx.Exec(ctx, `
+    			update email_tokens set used_at = now()
+                where user_id = $1
+                and kind = 'reset_password'
+                and used_at is null`,
+			userID,
+		)
+		if err != nil {
+			return err
+		}
+
 		// Log the user out on every device.
 		_, err = tx.Exec(ctx, `delete from sessions where user_id = $1`, userID)
 		return err
