@@ -33,6 +33,7 @@ func (h *Handler) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/logout", h.Logout)
 	mux.HandleFunc("POST /api/verify-email", h.VerifyEmail)
 	mux.HandleFunc("POST /api/verify-email/resend", h.ResendVerification)
+	mux.HandleFunc("POST /api/forgot-password", h.ForgotPassword)
 }
 
 // Logout ends the current session: POST /api/logout.
@@ -115,6 +116,7 @@ func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
 }
 
 const verifyEmailTTL = 24 * time.Hour
+const resetPasswordTTL = 1 * time.Hour
 
 // sendVerificationEmail creates a one-time token and emails a link to the
 // frontend page that will send the token back to POST /api/verify-email.
@@ -203,6 +205,9 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	platform.WriteJSON(w, http.StatusOK, map[string]int64{"id": id})
 }
 
+// ResendVerification emails a new verification link:
+// POST /api/verify-email/resend {"email": "..."}.
+// It always answers 204, so nobody can use it to find out which emails have an account.
 func (h *Handler) ResendVerification(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Email string `json:"email"`
@@ -211,22 +216,69 @@ func (h *Handler) ResendVerification(w http.ResponseWriter, r *http.Request) {
 		platform.WriteError(w, http.StatusBadRequest, "format data salah")
 		return
 	}
-	email := strings.ToLower(strings.TrimSpace(in.Email)) // ← rapikan email, sama persis seperti di Login
+	email := strings.ToLower(strings.TrimSpace(in.Email))
 
 	// 2. Find the user.
-	id, name, active, emailVerified, err := h.Repo.UserForEmailLink(r.Context(), email) // ← fungsi dari langkah 2a
+	id, name, active, emailVerified, err := h.Repo.UserForEmailLink(r.Context(), email)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		platform.ServerError(w, r, err) // database error sungguhan → 500
+		platform.ServerError(w, r, err)
 		return
 	}
 
 	// 3. Send only when it makes sense: user found, active, and not verified yet.
-	if err == nil && active && !emailVerified { // ← dua syarat lainnya
+	if err == nil && active && !emailVerified {
 		if err := h.sendVerificationEmail(r.Context(), id, name, email); err != nil {
 			slog.Error("resend verification email", "user_id", id, "err", err)
 		}
 	}
 
 	// 4. Same answer in every case.
-	w.WriteHeader(http.StatusNoContent) // ← status 204
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// sendPasswordResetEmail creates a one-time token and emails a link to the
+// frontend page that will send the token and a new password to POST /api/reset-password.
+func (h *Handler) sendPasswordResetEmail(ctx context.Context, userID int64, name, email string) error {
+	token, err := h.Repo.CreateEmailToken(ctx, userID, "reset_password", resetPasswordTTL)
+	if err != nil {
+		return err
+	}
+	link := h.AppURL + "/reset-password?token=" + url.QueryEscape(token)
+	body := "Halo " + name + ",\n\n" +
+		"Klik link berikut untuk mengatur ulang password Anda:\n\n" +
+		link + "\n\n" +
+		"Link ini berlaku 1 jam. Abaikan email ini jika Anda tidak merasa meminta pengaturan ulang password.\n"
+	return h.Mailer.Send(email, "Atur ulang password Anda", body)
+}
+
+// ForgotPassword emails a password reset link:
+// POST /api/forgot-password {"email": "..."}.
+// It always answers 204, so nobody can use it to find out which emails have an account.
+func (h *Handler) ForgotPassword(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Email string `json:"email"`
+	}
+	if err := platform.ReadJSON(w, r, &in); err != nil {
+		platform.WriteError(w, http.StatusBadRequest, "format data salah")
+		return
+	}
+	email := strings.ToLower(strings.TrimSpace(in.Email))
+
+	// 2. Find the user.
+	id, name, active, emailVerified, err := h.Repo.UserForEmailLink(r.Context(), email)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		platform.ServerError(w, r, err)
+		return
+	}
+
+	// 3. Send only to an active user whose email is verified:
+	// a reset link must only go to an address proven to be theirs.
+	if err == nil && active && emailVerified {
+		if err := h.sendPasswordResetEmail(r.Context(), id, name, email); err != nil {
+			slog.Error("send password reset email", "user_id", id, "err", err)
+		}
+	}
+
+	// 4. Same answer in every case.
+	w.WriteHeader(http.StatusNoContent)
 }
