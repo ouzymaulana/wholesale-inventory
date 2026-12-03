@@ -1,10 +1,14 @@
 package auth
 
 import (
+	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/mail"
+	"net/url"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -27,6 +31,8 @@ func (h *Handler) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/register", h.Register)
 	mux.HandleFunc("POST /api/login", h.Login)
 	mux.HandleFunc("POST /api/logout", h.Logout)
+	mux.HandleFunc("POST /api/verify-email", h.VerifyEmail)
+	mux.HandleFunc("POST /api/verify-email/resend", h.ResendVerification)
 }
 
 // Logout ends the current session: POST /api/logout.
@@ -35,7 +41,7 @@ func (h *Handler) Routes(mux *http.ServeMux) {
 func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(cookieName); err == nil {
 		if err := h.Repo.DeleteSession(r.Context(), platform.HashToken(c.Value)); err != nil {
-			platform.WriteError(w, http.StatusInternalServerError, "terjadi kesalahan")
+			platform.ServerError(w, r, err)
 			return
 		}
 	}
@@ -84,7 +90,7 @@ func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
 	// 3. Process: hash the password, then save.
 	hash, err := bcrypt.GenerateFromPassword([]byte(in.Password), bcrypt.DefaultCost)
 	if err != nil {
-		platform.WriteError(w, http.StatusInternalServerError, "terjadi kesalahan")
+		platform.ServerError(w, r, err)
 		return
 	}
 	id, err := h.Repo.Register(r.Context(), in.StoreName, in.OwnerName, email, string(hash))
@@ -94,12 +100,60 @@ func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		platform.WriteError(w, http.StatusInternalServerError, "terjadi kesalahan")
+		platform.ServerError(w, r, err)
 		return
 	}
 
-	// 4. Reply: 201 Created with the new user id.
+	// 4. Send the verification email. The account already exists, so a mail
+	// failure is logged instead of failing the sign-up.
+	if err := h.sendVerificationEmail(r.Context(), id, in.OwnerName, email); err != nil {
+		slog.Error("send verification email", "user_id", id, "err", err)
+	}
+
+	// 5. Reply: 201 Created with the new user id.
 	platform.WriteJSON(w, http.StatusCreated, map[string]int64{"id": id})
+}
+
+const verifyEmailTTL = 24 * time.Hour
+
+// sendVerificationEmail creates a one-time token and emails a link to the
+// frontend page that will send the token back to POST /api/verify-email.
+func (h *Handler) sendVerificationEmail(ctx context.Context, userID int64, name, email string) error {
+	token, err := h.Repo.CreateEmailToken(ctx, userID, "verify_email", verifyEmailTTL)
+	if err != nil {
+		return err
+	}
+	link := h.AppURL + "/verify-email?token=" + url.QueryEscape(token)
+	body := "Halo " + name + ",\n\n" +
+		"Terima kasih sudah mendaftar. Klik link berikut untuk mengonfirmasi email Anda:\n\n" +
+		link + "\n\n" +
+		"Link ini berlaku 24 jam. Abaikan email ini jika Anda tidak merasa mendaftar.\n"
+	return h.Mailer.Send(email, "Konfirmasi email Anda", body)
+}
+
+// VerifyEmail confirms an email address with the token from the link:
+// POST /api/verify-email {"token": "..."}.
+//
+// It is a POST, not a GET on the link itself, because email scanners and
+// link previews open links automatically; a GET would use up the token.
+func (h *Handler) VerifyEmail(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Token string `json:"token"`
+	}
+	if err := platform.ReadJSON(w, r, &in); err != nil || in.Token == "" {
+		platform.WriteError(w, http.StatusBadRequest, "format data salah")
+		return
+	}
+	err := h.Repo.VerifyEmail(r.Context(), platform.HashToken(in.Token))
+	if errors.Is(err, pgx.ErrNoRows) {
+		platform.WriteError(w, http.StatusBadRequest, "link tidak valid atau sudah kedaluwarsa")
+		return
+	}
+	if err != nil {
+		platform.ServerError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // Login checks email and password, then starts a session: POST /api/login.
@@ -116,13 +170,13 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	email := strings.ToLower(strings.TrimSpace(in.Email))
 
 	// 2. Find the user. Unknown email and inactive user get the same answer as a wrong password.
-	id, passwordHash, active, err := h.Repo.UserByEmail(r.Context(), email)
+	id, passwordHash, active, emailVerified, err := h.Repo.UserByEmail(r.Context(), email)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && !active) {
 		platform.WriteError(w, http.StatusUnauthorized, "email atau password salah")
 		return
 	}
 	if err != nil {
-		platform.WriteError(w, http.StatusInternalServerError, "terjadi kesalahan")
+		platform.ServerError(w, r, err)
 		return
 	}
 
@@ -132,14 +186,47 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !emailVerified {
+		platform.WriteError(w, http.StatusForbidden, "konfirmasi email Anda dulu, cek email Anda")
+		return
+	}
+
 	// 4. Create the session.
 	token, expires, err := h.Repo.CreateSession(r.Context(), id)
 	if err != nil {
-		platform.WriteError(w, http.StatusInternalServerError, "terjadi kesalahan")
+		platform.ServerError(w, r, err)
 		return
 	}
 
 	// 5. Send the cookie, then reply.
 	setSessionCookie(w, token, expires, h.SecureCookie)
 	platform.WriteJSON(w, http.StatusOK, map[string]int64{"id": id})
+}
+
+func (h *Handler) ResendVerification(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Email string `json:"email"`
+	}
+	if err := platform.ReadJSON(w, r, &in); err != nil {
+		platform.WriteError(w, http.StatusBadRequest, "format data salah")
+		return
+	}
+	email := strings.ToLower(strings.TrimSpace(in.Email)) // ← rapikan email, sama persis seperti di Login
+
+	// 2. Find the user.
+	id, name, active, emailVerified, err := h.Repo.UserForEmailLink(r.Context(), email) // ← fungsi dari langkah 2a
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		platform.ServerError(w, r, err) // database error sungguhan → 500
+		return
+	}
+
+	// 3. Send only when it makes sense: user found, active, and not verified yet.
+	if err == nil && active && !emailVerified { // ← dua syarat lainnya
+		if err := h.sendVerificationEmail(r.Context(), id, name, email); err != nil {
+			slog.Error("resend verification email", "user_id", id, "err", err)
+		}
+	}
+
+	// 4. Same answer in every case.
+	w.WriteHeader(http.StatusNoContent) // ← status 204
 }

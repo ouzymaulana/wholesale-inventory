@@ -3,6 +3,7 @@ package platform
 import (
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 )
 
@@ -28,6 +29,13 @@ func WriteJSON(w http.ResponseWriter, status int, v any) {
 	w.WriteHeader(status)
 	// The status line is already sent, so an encode error cannot be reported to the client.
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+// ServerError logs the real error and answers 500 with a generic message.
+// The client never sees err: it can reveal table names or other internals.
+func ServerError(w http.ResponseWriter, r *http.Request, err error) {
+	slog.Error("internal error", "method", r.Method, "path", r.URL.Path, "err", err)
+	WriteError(w, http.StatusInternalServerError, "terjadi kesalahan")
 }
 
 // WriteError sends the API's standard error shape: {"error": "<message>"}.

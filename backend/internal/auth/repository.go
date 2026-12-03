@@ -21,7 +21,7 @@ type Repository struct {
 func (r *Repository) UserBySession(ctx context.Context, idHash []byte) (User, error) {
 	var u User
 	err := r.DB.QueryRow(ctx, `
-		select u.id, coalesce(u.store_id, 0), u.name, u.role
+		select u.id, coalesce(u.store_id, 0), u.name, u.role, u.email_verified_at is not null
 		from sessions s
 		join users u on u.id = s.user_id
 		left join stores st on st.id = u.store_id
@@ -30,7 +30,7 @@ func (r *Repository) UserBySession(ctx context.Context, idHash []byte) (User, er
 		  and u.active
 		  and (u.store_id is null or st.status = 'active')`,
 		idHash,
-	).Scan(&u.ID, &u.StoreID, &u.Name, &u.Role)
+	).Scan(&u.ID, &u.StoreID, &u.Name, &u.Role, &u.EmailVerified)
 	return u, err
 }
 
@@ -43,6 +43,45 @@ func (r *Repository) CreateSession(ctx context.Context, userID int64) (token str
 		hash, userID, expires,
 	)
 	return token, expires, err
+}
+
+// CreateEmailToken stores a one-time token for an email link and returns the
+// token to put in the link. kind is "verify_email" or "reset_password".
+func (r *Repository) CreateEmailToken(ctx context.Context, userID int64, kind string, ttl time.Duration) (string, error) {
+	token, hash := platform.NewToken()
+	_, err := r.DB.Exec(ctx,
+		`insert into email_tokens (hash, user_id, kind, expires_at) values ($1, $2, $3, $4)`,
+		hash, userID, kind, time.Now().Add(ttl),
+	)
+	return token, err
+}
+
+// VerifyEmail uses a verify_email token and marks the user's email as verified,
+// both in one transaction. It returns pgx.ErrNoRows when the token is unknown,
+// expired or already used.
+func (r *Repository) VerifyEmail(ctx context.Context, tokenHash []byte) error {
+	return pgx.BeginFunc(ctx, r.DB, func(tx pgx.Tx) error {
+		// Marking the token used and reading it happen in one statement, so two
+		// clicks at the same moment cannot both succeed.
+		var userID int64
+		err := tx.QueryRow(ctx, `
+			update email_tokens set used_at = now()
+			where hash = $1
+			  and kind = 'verify_email'
+			  and used_at is null
+			  and expires_at > now()
+			returning user_id`,
+			tokenHash,
+		).Scan(&userID)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx,
+			`update users set email_verified_at = now() where id = $1 and email_verified_at is null`,
+			userID,
+		)
+		return err
+	})
 }
 
 // DeleteSession removes one session. Deleting a session that does not
@@ -89,10 +128,20 @@ func (r *Repository) Register(ctx context.Context, storeName, ownerName, email, 
 
 // UserByEmail returns the id, password hash and active flag of the user
 // with this email. It returns pgx.ErrNoRows when no user has it.
-func (r *Repository) UserByEmail(ctx context.Context, email string) (id int64, passwordHash string, active bool, err error) {
+func (r *Repository) UserByEmail(ctx context.Context, email string) (id int64, passwordHash string, active bool, emailVerified bool, err error) {
 	err = r.DB.QueryRow(ctx,
-		`select id, password_hash, active from users where email = $1`,
+		`select id, password_hash, active, email_verified_at is not null from users where email = $1`,
 		email,
-	).Scan(&id, &passwordHash, &active)
-	return id, passwordHash, active, err
+	).Scan(&id, &passwordHash, &active, &emailVerified)
+	return id, passwordHash, active, emailVerified, err
+}
+
+// UserForEmailLink returns what is needed to send a link to this email.
+// It returns pgx.ErrNoRows when no user has the email.
+func (r *Repository) UserForEmailLink(ctx context.Context, email string) (id int64, name string, active bool, emailVerified bool, err error) {
+	err = r.DB.QueryRow(ctx,
+		`select id, name, active, email_verified_at is not null from users where email = $1`, // ← 4 kolom, urutan sama dengan Scan
+		email,
+	).Scan(&id, &name, &active, &emailVerified)
+	return id, name, active, emailVerified, err
 }

@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/ouzymaulana/wholesale-inventory/backend/internal/platform"
 )
@@ -129,6 +131,47 @@ func TestLogout(t *testing.T) {
 	// Logging out again is harmless.
 	if rec := send(http.MethodPost, "/api/logout"); rec.Code != http.StatusNoContent {
 		t.Fatalf("second logout: status = %d, want 204", rec.Code)
+	}
+}
+
+func TestVerifyEmail(t *testing.T) {
+	repo := testRepo(t)
+	h := &Handler{Repo: repo}
+	mux := http.NewServeMux()
+	h.Routes(mux)
+	ctx := context.Background()
+	userID := createTestUser(t, repo)
+
+	verify := func(token string) int {
+		body := strings.NewReader(`{"token":"` + token + `"}`)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/verify-email", body))
+		return rec.Code
+	}
+
+	token, err := repo.CreateEmailToken(ctx, userID, "verify_email", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := verify(token); code != http.StatusNoContent {
+		t.Fatalf("first use: status = %d, want 204", code)
+	}
+	var verified bool
+	repo.DB.QueryRow(ctx, `select email_verified_at is not null from users where id = $1`, userID).Scan(&verified)
+	if !verified {
+		t.Fatal("email_verified_at was not set")
+	}
+	if code := verify(token); code != http.StatusBadRequest {
+		t.Fatalf("second use of the same token: status = %d, want 400", code)
+	}
+
+	expired, _ := repo.CreateEmailToken(ctx, userID, "verify_email", -time.Minute)
+	if code := verify(expired); code != http.StatusBadRequest {
+		t.Fatalf("expired token: status = %d, want 400", code)
+	}
+	reset, _ := repo.CreateEmailToken(ctx, userID, "reset_password", time.Hour)
+	if code := verify(reset); code != http.StatusBadRequest {
+		t.Fatalf("reset_password token used to verify: status = %d, want 400", code)
 	}
 }
 

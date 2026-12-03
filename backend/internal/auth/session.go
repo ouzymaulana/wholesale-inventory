@@ -24,6 +24,8 @@ type User struct {
 	StoreID int64  `json:"store_id"` // 0 for the platform admin, who belongs to no store
 	Name    string `json:"name"`
 	Role    string `json:"role"` // "owner", "cashier" or "admin"
+	// EmailVerified lets the frontend show a "please confirm your email" banner.
+	EmailVerified bool `json:"email_verified"`
 }
 
 // ctxKey is a private type, so no other package can overwrite the user in the context.
@@ -50,7 +52,7 @@ func RequireLogin(repo *Repository, next http.Handler) http.Handler {
 			return
 		}
 		if err != nil {
-			platform.WriteError(w, http.StatusInternalServerError, "terjadi kesalahan")
+			platform.ServerError(w, r, err)
 			return
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, u)))
