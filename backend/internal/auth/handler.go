@@ -34,6 +34,7 @@ func (h *Handler) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/verify-email", h.VerifyEmail)
 	mux.HandleFunc("POST /api/verify-email/resend", h.ResendVerification)
 	mux.HandleFunc("POST /api/forgot-password", h.ForgotPassword)
+	mux.HandleFunc("POST /api/reset-password", h.ResetPassword)
 }
 
 // Logout ends the current session: POST /api/logout.
@@ -280,5 +281,44 @@ func (h *Handler) ForgotPassword(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 4. Same answer in every case.
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// ResetPassword sets a new password with the token from the reset email:
+// POST /api/reset-password {"token": "...", "password": "..."}.
+func (h *Handler) ResetPassword(w http.ResponseWriter, r *http.Request) {
+	// 1. Read.
+	var in struct {
+		Token    string `json:"token"`
+		Password string `json:"password"`
+	}
+	if err := platform.ReadJSON(w, r, &in); err != nil || in.Token == "" {
+		platform.WriteError(w, http.StatusBadRequest, "format data salah")
+		return
+	}
+
+	// 2. Validate the new password (same rule as Register).
+	if len(in.Password) < 8 || len(in.Password) > 72 {
+		platform.WriteError(w, http.StatusBadRequest, "password harus antara 8-72 karakter")
+		return
+	}
+
+	// 3. Hash it (same as Register).
+	hash, err := bcrypt.GenerateFromPassword([]byte(in.Password), bcrypt.DefaultCost)
+	if err != nil {
+		platform.ServerError(w, r, err)
+		return
+	}
+
+	// 4. Use the token and save the new password.
+	err = h.Repo.ResetPassword(r.Context(), platform.HashToken(in.Token), string(hash))
+	if errors.Is(err, pgx.ErrNoRows) {
+		platform.WriteError(w, http.StatusBadRequest, "link tidak valid atau sudah kedaluwarsa")
+		return
+	}
+	if err != nil {
+		platform.ServerError(w, r, err)
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
 }

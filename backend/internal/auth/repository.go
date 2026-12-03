@@ -140,8 +140,42 @@ func (r *Repository) UserByEmail(ctx context.Context, email string) (id int64, p
 // It returns pgx.ErrNoRows when no user has the email.
 func (r *Repository) UserForEmailLink(ctx context.Context, email string) (id int64, name string, active bool, emailVerified bool, err error) {
 	err = r.DB.QueryRow(ctx,
-		`select id, name, active, email_verified_at is not null from users where email = $1`, // ← 4 kolom, urutan sama dengan Scan
+		`select id, name, active, email_verified_at is not null from users where email = $1`,
 		email,
 	).Scan(&id, &name, &active, &emailVerified)
 	return id, name, active, emailVerified, err
+}
+
+// ResetPassword uses a reset_password token, sets the new password hash and
+// logs the user out everywhere, all in one transaction. It returns
+// pgx.ErrNoRows when the token is unknown, expired or already used.
+func (r *Repository) ResetPassword(ctx context.Context, tokenHash []byte, passwordHash string) error {
+	return pgx.BeginFunc(ctx, r.DB, func(tx pgx.Tx) error {
+		var userID int64
+		err := tx.QueryRow(ctx, `
+                        update email_tokens set used_at = now()
+                        where hash = $1
+                          and kind = 'reset_password'                     
+                          and used_at is null
+                          and expires_at > now()
+                        returning user_id`,
+			tokenHash,
+		).Scan(&userID)
+		if err != nil {
+			return err
+		}
+
+		// Set the new password.
+		_, err = tx.Exec(ctx,
+			`update users set password_hash = $1 where id = $2`,
+			passwordHash, userID,
+		)
+		if err != nil {
+			return err
+		}
+
+		// Log the user out on every device.
+		_, err = tx.Exec(ctx, `delete from sessions where user_id = $1`, userID)
+		return err
+	})
 }
