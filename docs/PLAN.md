@@ -14,6 +14,10 @@ Sumber keputusan produk:
 - Dokumen teknis: "Rancangan teknis aplikasi stok grosir" (peta menu, ERD, flowchart)
 - Skema database yang berlaku: `backend/migrations/` (draf lama `schema.sql` sudah tidak dipakai)
 
+## Dokumentasi API
+
+`docs/openapi.yaml` (OpenAPI 3.1) adalah kontrak API. **Setiap endpoint yang ditambah atau diubah wajib diperbarui di file ini dalam commit yang sama** dengan kodenya. Tipe TypeScript frontend nanti dibuat dari file ini.
+
 ## Kamus nama (berlaku sejak 2 Desember 2026)
 
 Semua nama di kode, database, field JSON, dan URL memakai **bahasa Inggris**. Pesan yang dibaca pengguna tetap bahasa Indonesia. Fase-fase di bawah masih menyebut istilah bahasa Indonesia; terjemahkan memakai kamus ini.

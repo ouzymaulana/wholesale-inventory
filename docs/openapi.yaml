@@ -1,0 +1,357 @@
+openapi: 3.1.0
+info:
+  title: Wholesale Inventory API
+  version: 0.1.0
+  description: |
+    API for the wholesale grocery stock app (toko grosir kelontong).
+
+    **Conventions**
+    - All bodies are JSON. Money is whole rupiah (integer), dates are `YYYY-MM-DD`.
+    - Errors always look like `{"error": "<message for the user>"}`. Messages are in Indonesian
+      because they are shown to store owners.
+    - Login uses an HttpOnly cookie named `session`. JavaScript cannot read it; the browser
+      sends it automatically.
+    - **CSRF:** every request except GET and HEAD must send the header `X-Requested-With`
+      (any value). Without it the API answers `403 {"error": "permintaan ditolak"}`.
+    - In development the frontend (Next.js) forwards `/api/*` to this server, so the browser
+      only talks to one origin.
+servers:
+  - url: http://localhost:8080
+    description: Local Go server (`make run`)
+
+tags:
+  - name: system
+  - name: auth
+    description: Sign-up, email verification, login, logout and password reset.
+
+paths:
+  /api/health:
+    get:
+      tags: [system]
+      summary: Check that the API can reach the database
+      operationId: health
+      responses:
+        "200":
+          description: Database reachable.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  db: { type: string, const: ok }
+                required: [db]
+        "503":
+          $ref: "#/components/responses/Error"
+
+  /api/register:
+    post:
+      tags: [auth]
+      summary: Create a store and its owner account
+      description: |
+        Creates the store, the owner user and the store's first location ("Toko") in one
+        transaction, then emails a verification link. The owner cannot log in until the
+        email is verified. If sending the email fails, the account is still created
+        (the owner can ask for a new link with `/api/verify-email/resend`).
+
+        The email is stored in lowercase; `"Budi <Budi@Contoh.com>"` is stored as `budi@contoh.com`.
+      operationId: register
+      parameters:
+        - $ref: "#/components/parameters/CSRF"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [owner_name, store_name, email, password]
+              properties:
+                owner_name: { type: string, example: Budi }
+                store_name: { type: string, example: Grosir Makmur }
+                email: { type: string, format: email, example: budi@contoh.com }
+                password: { type: string, minLength: 8, maxLength: 72, example: rahasia123 }
+      responses:
+        "201":
+          description: Account created.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ID" }
+        "400":
+          description: |
+            Invalid input. Messages: `format data salah`, `nama pemilik dan nama toko wajib diisi`,
+            `format email tidak valid`, `password harus antara 8-72 karakter`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403": { $ref: "#/components/responses/CSRFRejected" }
+        "409":
+          description: "`email sudah terdaftar`"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /api/verify-email:
+    post:
+      tags: [auth]
+      summary: Confirm an email address with the token from the verification email
+      description: |
+        The email link opens the frontend page `/verify-email?token=...`, which sends the
+        token here. It is a POST (not a GET on the link) because email scanners open links
+        automatically and would use up the token. Tokens are single-use and expire after 24 hours.
+      operationId: verifyEmail
+      parameters:
+        - $ref: "#/components/parameters/CSRF"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [token]
+              properties:
+                token: { type: string }
+      responses:
+        "204": { description: Email verified. }
+        "400":
+          description: "`format data salah` or `link tidak valid atau sudah kedaluwarsa` (unknown, expired or used token)."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403": { $ref: "#/components/responses/CSRFRejected" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /api/verify-email/resend:
+    post:
+      tags: [auth]
+      summary: Email a new verification link
+      description: |
+        Sends a new link only when the email belongs to an active user whose email is not
+        verified yet. **Always answers 204**, whatever the case, so the endpoint cannot be
+        used to find out which emails have an account.
+      operationId: resendVerification
+      parameters:
+        - $ref: "#/components/parameters/CSRF"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/EmailOnly" }
+      responses:
+        "204": { description: Request accepted (an email may or may not have been sent). }
+        "400": { $ref: "#/components/responses/BadFormat" }
+        "403": { $ref: "#/components/responses/CSRFRejected" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /api/login:
+    post:
+      tags: [auth]
+      summary: Log in and start a session
+      description: |
+        Checks the password, then sets the `session` cookie (HttpOnly, SameSite=Lax,
+        valid 7 days). The email is matched case-insensitively.
+
+        Order of checks: unknown email, inactive user and wrong password all answer the
+        same `401`. Only after the password is correct does an unverified email answer `403`,
+        so the API never reveals whether an email is registered.
+      operationId: login
+      parameters:
+        - $ref: "#/components/parameters/CSRF"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [email, password]
+              properties:
+                email: { type: string, example: budi@contoh.com }
+                password: { type: string, example: rahasia123 }
+      responses:
+        "200":
+          description: Logged in.
+          headers:
+            Set-Cookie:
+              description: "`session=<token>; Path=/; Expires=...; HttpOnly; SameSite=Lax`"
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ID" }
+        "400": { $ref: "#/components/responses/BadFormat" }
+        "401":
+          description: "`email atau password salah`"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: |
+            `konfirmasi email Anda dulu, cek email Anda`: correct password, email not verified yet.
+            The frontend should offer "resend verification email".
+            (Also `permintaan ditolak` when the CSRF header is missing.)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /api/logout:
+    post:
+      tags: [auth]
+      summary: End the current session
+      description: |
+        Deletes the session on the server (a copied token stops working too) and tells the
+        browser to delete the cookie. Idempotent: always answers 204, even without a valid session.
+      operationId: logout
+      parameters:
+        - $ref: "#/components/parameters/CSRF"
+      responses:
+        "204":
+          description: Logged out.
+          headers:
+            Set-Cookie:
+              description: "`session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax`"
+              schema: { type: string }
+        "403": { $ref: "#/components/responses/CSRFRejected" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /api/me:
+    get:
+      tags: [auth]
+      summary: The logged-in user
+      description: Used by the frontend to know who is logged in and which menu to show.
+      operationId: me
+      security:
+        - sessionCookie: []
+      responses:
+        "200":
+          description: The current user.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/User" }
+        "401":
+          description: "`silakan login` (no cookie) or `sesi berakhir, silakan login lagi` (expired, logged out, user or store deactivated)."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /api/forgot-password:
+    post:
+      tags: [auth]
+      summary: Email a password reset link
+      description: |
+        Sends a link to the frontend page `/reset-password?token=...` only when the email
+        belongs to an active user **with a verified email** (a reset link must only go to an
+        address proven to be the owner's). Tokens expire after 1 hour.
+        **Always answers 204**, whatever the case.
+      operationId: forgotPassword
+      parameters:
+        - $ref: "#/components/parameters/CSRF"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/EmailOnly" }
+      responses:
+        "204": { description: Request accepted (an email may or may not have been sent). }
+        "400": { $ref: "#/components/responses/BadFormat" }
+        "403": { $ref: "#/components/responses/CSRFRejected" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+  /api/reset-password:
+    post:
+      tags: [auth]
+      summary: Set a new password with the token from the reset email
+      description: |
+        Uses the single-use token, saves the new password and **deletes every session of
+        that user**, so anyone still logged in with the old password is logged out.
+        All three happen in one transaction.
+      operationId: resetPassword
+      parameters:
+        - $ref: "#/components/parameters/CSRF"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [token, password]
+              properties:
+                token: { type: string }
+                password: { type: string, minLength: 8, maxLength: 72, example: passwordbaru123 }
+      responses:
+        "204": { description: Password changed; the user must log in again. }
+        "400":
+          description: "`format data salah`, `password harus antara 8-72 karakter` or `link tidak valid atau sudah kedaluwarsa`."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403": { $ref: "#/components/responses/CSRFRejected" }
+        "500": { $ref: "#/components/responses/ServerError" }
+
+components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: session
+      description: Set by `POST /api/login`. HttpOnly, SameSite=Lax, valid 7 days.
+
+  parameters:
+    CSRF:
+      name: X-Requested-With
+      in: header
+      required: true
+      description: Any value. Required on every request except GET and HEAD (CSRF protection).
+      schema: { type: string, example: fetch }
+
+  schemas:
+    Error:
+      type: object
+      properties:
+        error: { type: string, description: Message for the user, in Indonesian. }
+      required: [error]
+    ID:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+      required: [id]
+    EmailOnly:
+      type: object
+      additionalProperties: false
+      required: [email]
+      properties:
+        email: { type: string, example: budi@contoh.com }
+    User:
+      type: object
+      properties:
+        id: { type: integer, format: int64 }
+        store_id: { type: integer, format: int64, description: 0 for the platform admin. }
+        name: { type: string }
+        role: { type: string, enum: [owner, cashier, admin] }
+        email_verified: { type: boolean }
+      required: [id, store_id, name, role, email_verified]
+
+  responses:
+    Error:
+      description: Error with a message.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    BadFormat:
+      description: "`format data salah`: body is not valid JSON, has unknown fields or is over 1 MB."
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    CSRFRejected:
+      description: "`permintaan ditolak`: the X-Requested-With header is missing."
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    ServerError:
+      description: "`terjadi kesalahan`. The real error is written to the server log, never to the client."
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }

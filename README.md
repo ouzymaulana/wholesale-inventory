@@ -27,14 +27,21 @@ make test                 # go vet + tests (needs db-up)
 
 Emails sent by the app appear at http://localhost:8025.
 
-## API so far
+## API
+
+Full reference with request and response examples: [`docs/openapi.yaml`](docs/openapi.yaml) (OpenAPI 3.1). View it as a page with `npx @redocly/cli preview-docs docs/openapi.yaml`, or open it in any Swagger/OpenAPI viewer.
 
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/api/health` | Database reachable? |
-| POST | `/api/register` | Create a store and its owner |
-| POST | `/api/login` | Start a session (HttpOnly cookie) |
+| POST | `/api/register` | Create a store and its owner, email a verification link |
+| POST | `/api/verify-email` | Confirm the email with the link's token |
+| POST | `/api/verify-email/resend` | Email a new verification link |
+| POST | `/api/login` | Start a session (HttpOnly cookie); email must be verified |
+| POST | `/api/logout` | End the session |
 | GET | `/api/me` | The logged-in user |
+| POST | `/api/forgot-password` | Email a password reset link |
+| POST | `/api/reset-password` | Set a new password and log out every session |
 
 Requests that change data must send the header `X-Requested-With` (CSRF protection).
 
@@ -43,5 +50,5 @@ Requests that change data must send the header `X-Requested-With` (CSRF protecti
 ```
 backend/    Go API: main.go, internal/<feature>/, migrations/
 frontend/   Next.js app (not started yet)
-docs/       Implementation plan
+docs/       Implementation plan (PLAN.md) and API reference (openapi.yaml)
 ```
