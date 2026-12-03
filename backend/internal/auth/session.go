@@ -81,3 +81,17 @@ func setSessionCookie(w http.ResponseWriter, token string, expires time.Time, se
 		Secure:   secure, // true once the app runs behind HTTPS
 	})
 }
+
+// clearSessionCookie tells the browser to delete the session cookie.
+// A cookie is deleted by sending it again, empty, with MaxAge -1.
+func clearSessionCookie(w http.ResponseWriter, secure bool) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     cookieName,
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   secure,
+	})
+}

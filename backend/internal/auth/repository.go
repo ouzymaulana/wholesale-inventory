@@ -45,6 +45,13 @@ func (r *Repository) CreateSession(ctx context.Context, userID int64) (token str
 	return token, expires, err
 }
 
+// DeleteSession removes one session. Deleting a session that does not
+// exist is not an error: the result is the same, the user is logged out.
+func (r *Repository) DeleteSession(ctx context.Context, idHash []byte) error {
+	_, err := r.DB.Exec(ctx, `delete from sessions where id_hash = $1`, idHash)
+	return err
+}
+
 // Register creates a store, its owner and its first location in one transaction.
 // It returns the new user's id.
 func (r *Repository) Register(ctx context.Context, storeName, ownerName, email, passwordHash string) (int64, error) {

@@ -26,6 +26,21 @@ func (h *Handler) Routes(mux *http.ServeMux) {
 	mux.Handle("GET /api/me", RequireLogin(h.Repo, http.HandlerFunc(h.Me)))
 	mux.HandleFunc("POST /api/register", h.Register)
 	mux.HandleFunc("POST /api/login", h.Login)
+	mux.HandleFunc("POST /api/logout", h.Logout)
+}
+
+// Logout ends the current session: POST /api/logout.
+// It always answers 204, even without a valid session, so pressing
+// "logout" twice or with an expired session never shows an error.
+func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
+	if c, err := r.Cookie(cookieName); err == nil {
+		if err := h.Repo.DeleteSession(r.Context(), platform.HashToken(c.Value)); err != nil {
+			platform.WriteError(w, http.StatusInternalServerError, "terjadi kesalahan")
+			return
+		}
+	}
+	clearSessionCookie(w, h.SecureCookie)
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // Me returns the logged-in user. The frontend calls it to know who is

@@ -96,6 +96,42 @@ func TestRequireLogin(t *testing.T) {
 	}
 }
 
+func TestLogout(t *testing.T) {
+	repo := testRepo(t)
+	h := &Handler{Repo: repo}
+	mux := http.NewServeMux()
+	h.Routes(mux)
+
+	userID := createTestUser(t, repo)
+	token, _, err := repo.CreateSession(context.Background(), userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(method, path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, nil)
+		req.AddCookie(&http.Cookie{Name: cookieName, Value: token})
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+
+	rec := send(http.MethodPost, "/api/logout")
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("logout: status = %d, want 204", rec.Code)
+	}
+	if c := rec.Result().Cookies(); len(c) != 1 || c[0].MaxAge != -1 {
+		t.Fatalf("logout did not tell the browser to delete the cookie: %v", c)
+	}
+	// The old token must be useless now, even if someone kept a copy.
+	if rec := send(http.MethodGet, "/api/me"); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("after logout: /api/me status = %d, want 401", rec.Code)
+	}
+	// Logging out again is harmless.
+	if rec := send(http.MethodPost, "/api/logout"); rec.Code != http.StatusNoContent {
+		t.Fatalf("second logout: status = %d, want 204", rec.Code)
+	}
+}
+
 func TestRequireRole(t *testing.T) {
 	ok := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})
 	h := RequireRole(ok, "owner")
