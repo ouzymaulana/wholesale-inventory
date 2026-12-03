@@ -1,0 +1,112 @@
+package auth
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"testing"
+
+	"github.com/ouzymaulana/wholesale-inventory/backend/internal/platform"
+)
+
+// ponytail: tests write to the development database and clean up after themselves;
+// move to a separate test database once tests start to collide.
+func testRepo(t *testing.T) *Repository {
+	t.Helper()
+	dsn := os.Getenv("DATABASE_URL")
+	if dsn == "" {
+		t.Skip("DATABASE_URL is not set (run `make test`)")
+	}
+	db, err := platform.OpenDB(context.Background(), dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(db.Close)
+	return &Repository{DB: db}
+}
+
+// createTestUser inserts a store and an owner, and removes them when the test ends.
+func createTestUser(t *testing.T, repo *Repository) int64 {
+	t.Helper()
+	ctx := context.Background()
+	var storeID, userID int64
+	err := repo.DB.QueryRow(ctx, `insert into stores (name) values ('Test Store') returning id`).Scan(&storeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = repo.DB.QueryRow(ctx, `
+		insert into users (store_id, name, email, password_hash, role)
+		values ($1, 'Test Owner', $2, 'x', 'owner')
+		returning id`, storeID, fmt.Sprintf("test-%d@example.test", storeID)).Scan(&userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		repo.DB.Exec(ctx, `delete from users where id = $1`, userID) // cascades to sessions
+		repo.DB.Exec(ctx, `delete from stores where id = $1`, storeID)
+	})
+	return userID
+}
+
+func TestRequireLogin(t *testing.T) {
+	repo := testRepo(t)
+	h := &Handler{Repo: repo}
+	mux := http.NewServeMux()
+	h.Routes(mux)
+
+	userID := createTestUser(t, repo)
+	token, _, err := repo.CreateSession(context.Background(), userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name   string
+		cookie string
+		want   int
+	}{
+		{"no cookie", "", http.StatusUnauthorized},
+		{"unknown token", "not-a-real-token", http.StatusUnauthorized},
+		{"valid session", token, http.StatusOK},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+			if c.cookie != "" {
+				req.AddCookie(&http.Cookie{Name: cookieName, Value: c.cookie})
+			}
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, req)
+			if rec.Code != c.want {
+				t.Fatalf("status = %d, want %d (body %s)", rec.Code, c.want, rec.Body)
+			}
+		})
+	}
+
+	// An expired session must be refused too.
+	repo.DB.Exec(context.Background(), `update sessions set expires_at = now() - interval '1 minute' where user_id = $1`, userID)
+	req := httptest.NewRequest(http.MethodGet, "/api/me", nil)
+	req.AddCookie(&http.Cookie{Name: cookieName, Value: token})
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expired session: status = %d, want 401", rec.Code)
+	}
+}
+
+func TestRequireRole(t *testing.T) {
+	ok := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})
+	h := RequireRole(ok, "owner")
+
+	for role, want := range map[string]int{"owner": http.StatusOK, "cashier": http.StatusForbidden} {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req = req.WithContext(context.WithValue(req.Context(), ctxKey{}, User{Role: role}))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Errorf("%s: status = %d, want %d", role, rec.Code, want)
+		}
+	}
+}
