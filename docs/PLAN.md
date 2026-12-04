@@ -10,9 +10,19 @@ Cara kerja setiap fase:
 - **Cek**: satu tes atau perintah yang membuktikan fase itu selesai.
 
 Sumber keputusan produk:
-- Dokumen review: "Rancangan aplikasi stok grosir kelontong — untuk review"
-- Dokumen teknis: "Rancangan teknis aplikasi stok grosir" (peta menu, ERD, flowchart)
+- Dokumen review: ["Rancangan aplikasi stok grosir kelontong — untuk review"](https://claude.ai/artifact/GU71sqSn8oPS9x3LgPBw2F) (fitur MVP, harga, HPP, alur layar, dashboard, tabel Hak akses)
+- Dokumen teknis: ["Rancangan teknis aplikasi stok grosir"](https://claude.ai/artifact/Cdi7NmVKVcKSsbawQUMLL3) (peta menu, ERD, flowchart)
 - Skema database yang berlaku: `backend/migrations/` (draf lama `schema.sql` sudah tidak dipakai)
+
+## Status (3 Desember 2026)
+
+- **Selesai:** Fase 1–4. Docker (PostgreSQL 18 + Mailpit), migrasi 00001–00002, server Go, dan semua endpoint akun: register, verify-email (+ resend), login (wajib email terkonfirmasi), logout, me, forgot-password, reset-password. Review keamanan sudah diterapkan: rate limiting, timing login disamakan, link reset lain dibatalkan, timeout server, batas panjang nama.
+- **Fase 10 setup selesai:** Next.js 16.5.0 di `frontend/` (shadcn/ui, Zustand, react-hook-form + zod), proxy `/api` ke Go, header `Referrer-Policy: no-referrer` untuk `/reset-password`, tema hijau Grosirku, `lib/api.ts`, dan layout auth split di `app/(auth)/layout.tsx`.
+- **Desain:** nama aplikasi **Grosirku**. Referensi tampilan: [Financial Dashboard](https://dribbble.com/shots/26993870) dan [Document Management](https://dribbble.com/shots/27000048) (latar abu kehijauan, kartu putih, satu aksen hijau, sidebar kiri).
+- **Halaman auth selesai:** `/login` (validasi zod, pesan error dari API, tombol kirim ulang email untuk 403). Panel kanan: gradasi hijau + foto `public/auth-hero.jpg`.
+- **Berikutnya:** `/register`, `/verify-email`, `/forgot-password`, `/reset-password` di `app/(auth)/`, lalu `(app)/layout.tsx` + `/dashboard` kosong supaya login punya tujuan.
+- **Setelah itu:** Fase 5 (master data) dengan UI-nya, dan seterusnya per fitur.
+- Data uji: `budi@contoh.com` / `passwordbaru123` dan `sari@contoh.com` / `rahasia123` (keduanya terkonfirmasi).
 
 ## Dokumentasi API
 
@@ -244,6 +254,7 @@ backend/
 3. Untuk setiap barang: kunci baris `barang` dengan `FOR UPDATE`, hitung stok lama dari `mutasi_stok`, lalu jalankan
    `UPDATE barang SET hpp = CASE WHEN stok_lama <= 0 THEN harga/isi ELSE (stok_lama*hpp + qty*isi*(harga/isi)) / (stok_lama + qty*isi) END`.
    Set `perlu_cek_harga` jika harga per satuan dasar naik.
+   Respons menyertakan **usulan harga jual** untuk setiap satuan dan golongan barang itu, supaya margin lama tetap: `harga_jual_lama × harga_beli_baru ÷ harga_beli_lama`, dibulatkan **ke atas** ke kelipatan 500 untuk dus dan 100 untuk pcs. Hitung dengan bigint, tanpa float: `((lama*baru + beli_lama*k - 1) / (beli_lama*k)) * k`. Usulan hanya ditampilkan; harga baru disimpan lewat endpoint ubah harga setelah pemilik setuju atau mengetik harganya sendiri. Kelipatan untuk lusin belum ditentukan di dokumen review, jadi tanyakan ke user.
 4. Insert `mutasi_stok` jenis `PEMBELIAN`.
 5. Jika ada uang yang dibayar, insert `pembayaran`. `jatuh_tempo = tanggal + supplier.tempo_hari` jika belum lunas.
 6. Upload foto nota (`multipart/form-data`) ke folder `uploads/`. Batas 5 MB, hanya JPEG/PNG/PDF (cek dengan `http.DetectContentType`).
@@ -259,6 +270,8 @@ backend/
 | Beli 5 dus @116.000 | 520 | 2807.6923 |
 
 Tambahkan juga tes: `client_uuid` yang sama dikirim dua kali → hanya 1 pembelian tersimpan.
+
+Tes usulan harga dari dokumen review: dus Grosir 120.000, harga beli 110.000 → 116.000, maka usulan = 127.000 (120.000 × 116/110 = 126.545, dibulatkan ke atas ke kelipatan 500).
 
 **Jangan:** menghitung HPP dengan `float64` di Go, atau menyimpan stok di kolom `barang`.
 
@@ -326,6 +339,7 @@ Tambahkan juga tes: `client_uuid` yang sama dikirim dua kali → hanya 1 pembeli
 - Laba kotor dihitung dikurangi retur.
 - `GET /template-impor` (excelize), `POST /impor`: periksa semua baris dulu; jika ada yang salah → 422 dengan daftar `{baris, pesan}`. Jika semua benar → simpan dalam satu transaksi, dengan stok awal sebagai `SALDO_AWAL` bertanggal kemarin.
 - `GET /ekspor/{laporan}` → file .xlsx.
+- Backup harian (MVP di dokumen review): target `make backup` yang menjalankan `pg_dump -Fc` ke folder `backups/` dengan nama bertanggal, plus `make restore FILE=...`. Penjadwalan otomatis (cron) ditunda sampai aplikasi di-deploy.
 - Admin platform: `GET /admin/toko` (pemakaian saja, tanpa angka rupiah) dan `POST /admin/toko/{id}/status`.
 
 **Anda kerjakan:** query kartu angka dan grafik. Claude memandu impor Excel.
@@ -334,6 +348,7 @@ Tambahkan juga tes: `client_uuid` yang sama dikirim dua kali → hanya 1 pembeli
 - Data contoh dari Fase 6–7 menghasilkan laba kotor yang cocok dengan dokumen.
 - `EXPLAIN ANALYZE` query dashboard memakai index `(toko_id, tanggal)`.
 - Tes impor: file dengan 1 baris salah → 422, dan tidak ada barang tersimpan.
+- `make backup` lalu `make restore` ke database kosong → jumlah baris `mutasi_stok` sama.
 
 **Jangan:** mengirim data mentah ke frontend lalu menjumlahkannya di browser.
 
@@ -366,17 +381,18 @@ Tambahkan juga tes: `client_uuid` yang sama dikirim dua kali → hanya 1 pembeli
 ```
 frontend/
   app/                         ← hanya routing; page.tsx tipis, memanggil komponen fitur
-    (publik)/login, daftar, lupa-password
-    (aplikasi)/layout.tsx         memanggil GET /api/saya; 401 → /login
-    (aplikasi)/dashboard, penjualan, barang-masuk, barang, ...
+    (auth)/layout.tsx            layout split Grosirku (form kiri, panel hijau kanan)
+    (auth)/login, register, verify-email, forgot-password, reset-password
+    (app)/layout.tsx             memanggil GET /api/me; 401 → /login
+    (app)/dashboard, sales, purchases, products, ...
   features/<fitur>/
     api.ts                     ← fungsi pemanggil API + tipe TypeScript sesuai JSON dari Go
     components/                ← komponen khusus fitur ini
     store.ts                   ← Zustand, hanya jika fitur butuh state di client
   components/ui/               ← komponen shadcn/ui
-  lib/api.ts                   ← pembungkus fetch (header X-Requested-With, {"error"}, 401 → /login)
+  lib/api.ts                   ← pembungkus fetch (header X-Requested-With, {"error"} → ApiError; 401 ditangani (app)/layout, bukan di sini)
   lib/format.ts                ← format rupiah dan tanggal
-  stores/sesi.ts               ← Zustand: pengguna yang sedang login (nama, peran, toko)
+  stores/session.ts               ← Zustand: pengguna yang sedang login (nama, peran, toko)
 ```
 
 **Aturan state:**
