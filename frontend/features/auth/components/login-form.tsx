@@ -10,7 +10,10 @@ import { z } from "zod";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { ApiError, api } from "@/lib/api";
+import { HttpStatusCode } from "@/constants/status-code";
+import { AppPath, AuthPath } from "@/constants/url-path";
+import { authApi } from "@/features/auth/api";
+import { ApiError } from "@/lib/api";
 
 // Client-side checks are only for the user's comfort; Go validates again.
 const schema = z.object({
@@ -37,19 +40,19 @@ export function LoginForm() {
     setUnverifiedEmail(null);
     setResendInfo(null);
     try {
-      await api("/login", { body: values });
-      router.push("/dashboard");
+      await authApi.login(values.email, values.password);
+      router.push(AppPath.DASHBOARD);
     } catch (e) {
       if (!(e instanceof ApiError)) throw e;
       setError(e.message); // 401, 403, 429 and 500 all carry a message meant for the user
-      if (e.status === 403) setUnverifiedEmail(values.email);
+      if (e.status === HttpStatusCode.FORBIDDEN) setUnverifiedEmail(values.email);
     }
   }
 
   async function resend() {
     if (!unverifiedEmail) return;
     try {
-      await api("/verify-email/resend", { body: { email: unverifiedEmail } });
+      await authApi.resendVerification(unverifiedEmail);
       setResendInfo("Email konfirmasi sudah dikirim ulang. Cek kotak masuk Anda.");
     } catch (e) {
       if (!(e instanceof ApiError)) throw e;
@@ -88,7 +91,7 @@ export function LoginForm() {
           <div className="flex items-center justify-between">
             <Label htmlFor="password">Password</Label>
             <Link
-              href="/forgot-password"
+              href={AuthPath.FORGOT_PASSWORD}
               className="text-sm font-medium text-primary hover:underline"
             >
               Lupa password?
@@ -140,7 +143,7 @@ export function LoginForm() {
 
       <p className="text-center text-sm text-muted-foreground">
         Belum punya akun?{" "}
-        <Link href="/register" className="font-medium text-primary hover:underline">
+        <Link href={AuthPath.REGISTER} className="font-medium text-primary hover:underline">
           Daftar gratis
         </Link>
       </p>

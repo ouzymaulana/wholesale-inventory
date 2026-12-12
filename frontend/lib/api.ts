@@ -5,6 +5,8 @@
 // - Non-GET requests need X-Requested-With, or Go answers 403 (CSRF guard).
 // - Every error from Go looks like {"error": "<pesan untuk pengguna>"}.
 
+import { HttpStatusCode } from "@/constants/status-code";
+
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -36,7 +38,7 @@ export async function api<T = void>(
 
   if (res.ok) {
     // 204 No Content (logout, resend) has no body to parse.
-    return (res.status === 204 ? undefined : await res.json()) as T;
+    return (res.status === HttpStatusCode.NO_CONTENT ? undefined : await res.json()) as T;
   }
 
   // 401 is NOT redirected here: on /login it means "wrong password" and the form shows it.

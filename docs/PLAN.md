@@ -14,13 +14,22 @@ Sumber keputusan produk:
 - Dokumen teknis: ["Rancangan teknis aplikasi stok grosir"](https://claude.ai/artifact/Cdi7NmVKVcKSsbawQUMLL3) (peta menu, ERD, flowchart)
 - Skema database yang berlaku: `backend/migrations/` (draf lama `schema.sql` sudah tidak dipakai)
 
-## Status (3 Desember 2026)
+## Status (5 Desember 2026)
 
-- **Selesai:** Fase 1–4. Docker (PostgreSQL 18 + Mailpit), migrasi 00001–00002, server Go, dan semua endpoint akun: register, verify-email (+ resend), login (wajib email terkonfirmasi), logout, me, forgot-password, reset-password. Review keamanan sudah diterapkan: rate limiting, timing login disamakan, link reset lain dibatalkan, timeout server, batas panjang nama.
+- **Selesai:** Fase 1–4, kecuali langkah 8 (lihat Celah di bawah). Docker (PostgreSQL 18 + Mailpit), migrasi 00001–00002, server Go, dan semua endpoint akun: register, verify-email (+ resend), login (wajib email terkonfirmasi), logout, me, forgot-password, reset-password. Review keamanan sudah diterapkan: rate limiting, timing login disamakan, link reset lain dibatalkan, timeout server, batas panjang nama.
 - **Fase 10 setup selesai:** Next.js 16.5.0 di `frontend/` (shadcn/ui, Zustand, react-hook-form + zod), proxy `/api` ke Go, header `Referrer-Policy: no-referrer` untuk `/reset-password`, tema hijau Grosirku, `lib/api.ts`, dan layout auth split di `app/(auth)/layout.tsx`.
 - **Desain:** nama aplikasi **Grosirku**. Referensi tampilan: [Financial Dashboard](https://dribbble.com/shots/26993870) dan [Document Management](https://dribbble.com/shots/27000048) (latar abu kehijauan, kartu putih, satu aksen hijau, sidebar kiri).
-- **Halaman auth selesai:** `/login` (validasi zod, pesan error dari API, tombol kirim ulang email untuk 403). Panel kanan: gradasi hijau + foto `public/auth-hero.jpg`.
-- **Berikutnya:** `/register`, `/verify-email`, `/forgot-password`, `/reset-password` di `app/(auth)/`, lalu `(app)/layout.tsx` + `/dashboard` kosong supaya login punya tujuan.
+- **Halaman auth selesai:** `/login` (validasi zod, pesan error dari API, tombol kirim ulang email untuk 403) dan `/register` (khusus pemilik; setelah 201 tampil layar "Cek email Anda"). Panel kanan: gradasi hijau + foto `public/auth-hero.jpg`.
+- **Berikutnya:** `/verify-email`, `/forgot-password`, `/reset-password` di `app/(auth)/`, lalu `(app)/layout.tsx` + `/dashboard` kosong supaya login punya tujuan.
+- **Celah Fase 4 langkah 8 (dicatat 5 Desember 2026):** pengelolaan akun kasir belum ada. Yang sudah ada baru middleware `RequireRole` (`backend/internal/auth/session.go`). Kerjakan setelah halaman auth selesai, sebelum Fase 5:
+  - Backend, semua khusus pemilik (`RequireLogin` + `RequireRole("owner")`), dengan data dikunci per `store_id`:
+    - `GET /api/users`: daftar pengguna di toko.
+    - `POST /api/users`: pemilik membuat akun kasir (nama, email, password awal). Email kasir langsung dianggap terkonfirmasi, karena pemilik yang membuatnya.
+    - `POST /api/users/{id}/reset-password`: pemilik mengganti password kasir tanpa email, lalu semua sesi kasir itu dihapus.
+    - `POST /api/users/{id}/status`: nonaktifkan atau aktifkan kasir.
+  - Perbarui `docs/openapi.yaml` dalam commit yang sama.
+  - Frontend: halaman Pengaturan > Pengguna.
+  - Bedanya dengan `POST /api/reset-password`: endpoint itu untuk orang yang lupa password-nya sendiri, dibuktikan dengan token dari email. Endpoint di atas dipakai pemilik yang sedang login untuk kasirnya. `/register` tetap hanya untuk pemilik dan selalu membuat toko baru.
 - **Setelah itu:** Fase 5 (master data) dengan UI-nya, dan seterusnya per fitur.
 - Data uji: `budi@contoh.com` / `passwordbaru123` dan `sari@contoh.com` / `rahasia123` (keduanya terkonfirmasi).
 
